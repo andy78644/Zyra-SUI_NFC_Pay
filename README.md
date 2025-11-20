@@ -67,9 +67,25 @@ recipient=0x987654321abcdef0987654321abcdef098765432&amount=10.5
 6. Authenticate with Face ID
 7. View the transaction result
 
-## Note
-This application currently uses simulated blockchain integration. In a production environment, you would need to integrate with the actual SUI blockchain SDK.
+## SuiKit Integration
+
+This application now integrates with **SuiKit**, the official Swift SDK for the Sui blockchain, enabling real zkLogin wallet functionality.
+
+### Setup Instructions
+
+To complete the SuiKit integration, please follow the setup guide:
+
+📖 **[SuiKit Setup Guide](./README_SUIKIT_SETUP.md)**
+
+The setup involves:
+1. Adding SuiKit dependency via Swift Package Manager in Xcode
+2. Building and testing the zkLogin authentication flow
+3. Verifying wallet address generation and transaction signing
+
+For detailed API documentation and troubleshooting, see:
+- [SUIKIT_INTEGRATION.md](./SUIKIT_INTEGRATION.md) - Detailed integration guide
+- [SuiKit GitHub Repository](https://github.com/OpenDive/SuiKit)
 
 ---
 
-Zyra is designed to make blockchain payments as easy as tapping your phone. With NFC and FaceID, it’s fast, secure, and simple to use. Try it out and experience the future of payments today!
+Zyra is designed to make blockchain payments as easy as tapping your phone. With NFC, zkLogin, and FaceID, it's fast, secure, and simple to use. Try it out and experience the future of payments today!

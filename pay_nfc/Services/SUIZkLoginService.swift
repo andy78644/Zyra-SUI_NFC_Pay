@@ -1,10 +1,10 @@
 import Foundation
 import AuthenticationServices
-// 使用本地的 MockSuiKit 而非 SuiKit
 import GoogleSignIn
 import CryptoKit
 import JWTDecode
 import WebKit
+import SuiKit  // 使用真實的 SuiKit
 
 class SUIZkLoginService: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     @Published var walletAddress: String = ""
@@ -20,16 +20,18 @@ class SUIZkLoginService: NSObject, ObservableObject, ASWebAuthenticationPresenta
     // zkLogin配置
     private let network: NetworkType = .testnet
 
-    
+    // SuiKit Authenticator
+    private let zkLoginAuthenticator = ZkLoginAuthenticator()
+
     // 存储在UserDefaults中的键
     private let saltKey = "zkLoginUserSalt"
     private let addressKey = "zkLoginUserAddress"
     private let jwtKey = "zkLoginJWT"
     private let ephemeralKey = "zkLoginEphemeralKey"
-    
+
     // zkLogin会话和数据
     private var zkLoginSession: ASWebAuthenticationSession?
-    private var ephemeralKeyPair: KeyPair?
+    private var ephemeralKeyPair: EphemeralKeypair?  // 使用 SuiKit 的類型
     private var userSalt: String?
     private var jwtToken: String?
     private var maxEpoch: UInt64?
@@ -106,73 +108,57 @@ class SUIZkLoginService: NSObject, ObservableObject, ASWebAuthenticationPresenta
     /// 开始zkLogin认证流程
     func startZkLoginAuthentication() {
         isAuthenticating = true
-        
-        do {
-            // 1. 生成临时密钥对
-            ephemeralKeyPair = try KeyPair()
-            guard let ephemeralKeyPair = ephemeralKeyPair else {
-                throw NSError(domain: "SUIZkLogin", code: 1001, userInfo: [NSLocalizedDescriptionKey: "无法生成临时密钥对"])
-            }
-            
-            // 将私钥保存到UserDefaults（实际应用中应更安全地存储）
-            let privateKeyHex = ephemeralKeyPair.privateKey // privateKey本身已经是String类型
-            UserDefaults.standard.set(privateKeyHex, forKey: ephemeralKey)
-            
-            // 2. 获取当前的epoch信息，用于设置zkLogin有效期
-            Task {
-                do {
-                    guard let suiProvider = suiProvider else {
-                        throw NSError(domain: "SUIZkLogin", code: 1002, userInfo: [NSLocalizedDescriptionKey: "SUI Provider未初始化"])
-                    }
-                    
-                    // 获取系统状态
-                    let response = try await suiProvider.getSuiSystemState()
-                    guard let systemState = response.result else {
-                        throw NSError(domain: "SUIZkLogin", code: 1002, userInfo: [NSLocalizedDescriptionKey: "无法获取系统状态"])
-                    }
-                    
-                    self.maxEpoch = systemState.epoch + 10 // 设置10个epoch的有效期
-                    print("当前Epoch: \(systemState.epoch), 设置最大有效期Epoch: \(String(describing: self.maxEpoch))")
-                    
-                    // 3. 获取或生成用户盐值
-                    if self.userSalt == nil {
-                        self.userSalt = self.generateRandomSalt()
-                        UserDefaults.standard.set(self.userSalt, forKey: self.saltKey)
-                    }
-                    
-                    // 4. 获取zkLogin nonce，用于防止重放攻击
-                    let randomness = try self.generateSecureRandomData(length: 32)
-                    let randomnessHex = randomness.map { String(format: "%02hhx", $0) }.joined()
-                    
-                    guard let maxEpoch = self.maxEpoch else {
-                        throw NSError(domain: "SUIZkLogin", code: 1003, userInfo: [NSLocalizedDescriptionKey: "无法获取最大Epoch"])
-                    }
-                    
-                    // 生成zkLogin nonce
-                    // 注意：SuiKit可能尚未提供generateNonce方法的具体实现，这里使用占位符
-                    // 实际应用中应替换为SuiKit中的对应方法
-                    let ephemeralPublicKey = ephemeralKeyPair.publicKey // publicKey本身是String类型
-                    let nonce = UUID().uuidString // 临时替代方案
-                    
-                    print("生成的zkLogin nonce: \(nonce)")
-                    
-                    // 5. 启动OAuth流程
-                    DispatchQueue.main.async {
-                        self.startGoogleAuthFlow(nonce: nonce)
-                    }
-                } catch {
-                    print("获取Epoch信息失败: \(error.localizedDescription)")
-                    DispatchQueue.main.async {
-                        self.errorMessage = "无法获取区块链状态: \(error.localizedDescription)"
-                        self.isAuthenticating = false
-                    }
+
+        Task {
+            do {
+                // 1. 生成临时密钥对 - 使用真實的 SuiKit API
+                ephemeralKeyPair = try await zkLoginAuthenticator.generateEphemeralKeypair()
+                guard let ephemeralKeyPair = ephemeralKeyPair else {
+                    throw NSError(domain: "SUIZkLogin", code: 1001, userInfo: [NSLocalizedDescriptionKey: "无法生成临时密钥对"])
+                }
+
+                // 保存臨時密鑰對（實際應用中應更安全地存儲）
+                // 注意：這裡需要序列化 EphemeralKeypair，可能需要轉換為 JSON 或其他格式
+                // 暫時保存公鑰以便後續使用
+                if let publicKeyData = try? JSONEncoder().encode(ephemeralKeyPair.publicKey) {
+                    UserDefaults.standard.set(publicKeyData, forKey: ephemeralKey)
+                }
+
+                // 2. 获取当前的epoch信息 - 使用真實的 SuiKit API
+                let currentEpoch = try await zkLoginAuthenticator.getCurrentEpoch()
+                self.maxEpoch = currentEpoch + 10 // 设置10个epoch的有效期
+                print("当前Epoch: \(currentEpoch), 设置最大有效期Epoch: \(String(describing: self.maxEpoch))")
+
+                // 3. 获取或生成用户盐值
+                if self.userSalt == nil {
+                    self.userSalt = self.generateRandomSalt()
+                    UserDefaults.standard.set(self.userSalt, forKey: self.saltKey)
+                }
+
+                guard let maxEpoch = self.maxEpoch else {
+                    throw NSError(domain: "SUIZkLogin", code: 1003, userInfo: [NSLocalizedDescriptionKey: "无法获取最大Epoch"])
+                }
+
+                // 4. 生成 zkLogin nonce - 使用真實的 SuiKit API
+                let nonce = try await zkLoginAuthenticator.generateNonce(
+                    ephemeralPublicKey: ephemeralKeyPair.publicKey,
+                    maxEpoch: maxEpoch,
+                    randomness: zkLoginAuthenticator.generateRandomness()
+                )
+
+                print("生成的zkLogin nonce: \(nonce)")
+
+                // 5. 启动OAuth流程
+                DispatchQueue.main.async {
+                    self.startGoogleAuthFlow(nonce: nonce)
+                }
+            } catch {
+                print("启动zkLogin失败: \(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    self.errorMessage = "启动登录失败: \(error.localizedDescription)"
+                    self.isAuthenticating = false
                 }
             }
-            
-        } catch {
-            print("启动zkLogin失败: \(error.localizedDescription)")
-            self.errorMessage = "启动登录失败: \(error.localizedDescription)"
-            self.isAuthenticating = false
         }
     }
     
@@ -333,83 +319,55 @@ class SUIZkLoginService: NSObject, ObservableObject, ASWebAuthenticationPresenta
             self.isAuthenticating = false
             return
         }
-        
-        // 將鹽值正規化為十進制數字，若為十六進制則轉換
-        var normalizedSalt = salt
-        if salt.hasPrefix("0x") {
-            normalizedSalt = String(salt.dropFirst(2))
-        }
-        
-        // 確保鹽值是數字
-        let decimal = UInt64(normalizedSalt, radix: 16) ?? 0
-        let saltAsDecimalString = String(decimal)
-        
-        print("🔑 原始鹽值: \(salt)")
-        print("🔑 處理後鹽值: \(saltAsDecimalString)")
-        
-        // 使用真實 SuiKit 的 zkLoginUtilities 來計算地址
-        var zkAddress: String = ""
-        do {
-            // 先解碼 JWT 以檢查所需的聲明
-            let jwt = try JWTDecode.decode(jwt: idToken)
-            guard let sub = jwt.claim(name: "sub").string else {
-                throw NSError(domain: "SUIZkLogin", code: 1001, userInfo: [NSLocalizedDescriptionKey: "JWT 缺少 sub 聲明"])
-            }
-            
-            var aud = ""
-            if let audience = jwt.claim(name: "aud").string {
-                aud = audience
-            } else if let audiences = jwt.claim(name: "aud").array as? [String], let firstAud = audiences.first {
-                aud = firstAud
-            } else {
-                throw NSError(domain: "SUIZkLogin", code: 1002, userInfo: [NSLocalizedDescriptionKey: "JWT 缺少 aud 聲明"])
-            }
-            
-            print("📝 JWT sub: \(sub)")
-            print("📝 JWT aud: \(aud)")
-            
-            // 使用 SuiKit 的 zkLoginUtilities.jwtToAddress 方法
-            // 根據 SuiKit 官方實現，可能需要用字符串形式的鹽值
-            zkAddress = try zkLoginUtilities.jwtToAddress(
-                jwt: idToken,
-                userSalt: saltAsDecimalString // 使用十進制數字的字符串
-            )
-            print("✅ 成功計算 zkLogin 地址: \(zkAddress)")
-        } catch {
-            print("❌ zkLogin 地址計算失敗: \(error)")
-            self.errorMessage = "zkLogin 地址计算失败: \(error.localizedDescription)"
-            self.isAuthenticating = false
-            return
-        }
-        
-        // 繼續處理計算出的地址
-        if !zkAddress.isEmpty {
-            DispatchQueue.main.async {
-                // 紀錄更新前的登入狀態以便檢查變化
-                let previousLoginStatus = self.isUserLoggedIn()
-                
-                self.walletAddress = zkAddress
-                UserDefaults.standard.set(zkAddress, forKey: self.addressKey)
-                print("✅ zkLogin认证成功!")
-                print("📝 钱包地址: \(self.walletAddress)")
-                
-                // 發送認證完成通知
-                NotificationCenter.default.post(
-                    name: Notification.Name("AuthenticationCompleted"),
-                    object: nil
+
+        print("🔑 使用鹽值: \(salt)")
+
+        // 使用真實的 SuiKit ZkLoginAuthenticator API
+        Task {
+            do {
+                // 使用 SuiKit 的 derivezkLoginAddress 方法來計算 zkLogin 地址
+                let zkAddress = try await zkLoginAuthenticator.derivezkLoginAddress(
+                    jwt: idToken,
+                    userSalt: salt
                 )
-                
-                // 檢查並通知登入狀態變化
-                self.checkAndNotifyLoginStatusChanged(previousStatus: previousLoginStatus)
-                
-                self.isAuthenticating = false
-                self.errorMessage = nil
-            }
-        } else {
-            DispatchQueue.main.async {
-                print("❌ 計算出的地址為空")
-                self.errorMessage = "无法生成有效的 zkLogin 地址"
-                self.isAuthenticating = false
+                print("✅ 成功計算 zkLogin 地址: \(zkAddress)")
+
+                // 繼續處理計算出的地址
+                if !zkAddress.isEmpty {
+                    DispatchQueue.main.async {
+                        // 紀錄更新前的登入狀態以便檢查變化
+                        let previousLoginStatus = self.isUserLoggedIn()
+
+                        self.walletAddress = zkAddress
+                        UserDefaults.standard.set(zkAddress, forKey: self.addressKey)
+                        print("✅ zkLogin认证成功!")
+                        print("📝 钱包地址: \(self.walletAddress)")
+
+                        // 發送認證完成通知
+                        NotificationCenter.default.post(
+                            name: Notification.Name("AuthenticationCompleted"),
+                            object: nil
+                        )
+
+                        // 檢查並通知登入狀態變化
+                        self.checkAndNotifyLoginStatusChanged(previousStatus: previousLoginStatus)
+
+                        self.isAuthenticating = false
+                        self.errorMessage = nil
+                    }
+                } else {
+                    DispatchQueue.main.async {
+                        print("❌ 計算出的地址為空")
+                        self.errorMessage = "无法生成有效的 zkLogin 地址"
+                        self.isAuthenticating = false
+                    }
+                }
+            } catch {
+                print("❌ zkLogin 地址計算失敗: \(error)")
+                DispatchQueue.main.async {
+                    self.errorMessage = "zkLogin 地址计算失败: \(error.localizedDescription)"
+                    self.isAuthenticating = false
+                }
             }
         }
         // --- END REAL zkLogin ---
